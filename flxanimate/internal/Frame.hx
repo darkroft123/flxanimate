@@ -1,0 +1,419 @@
+package flxanimate.internal;
+
+import flxanimate.FlxAnimateJson.FrameJson;
+import flxanimate.internal.elements.AtlasInstance;
+import flxanimate.internal.elements.BakedFramesVector;
+import flxanimate.internal.elements.Element;
+import flxanimate.internal.elements.SymbolInstance;
+import flxanimate.internal.filters.Blend;
+import flixel.FlxCamera;
+import flixel.FlxG;
+import flixel.math.FlxMatrix;
+import flixel.math.FlxRect;
+import flixel.system.FlxAssets.FlxShader;
+import flixel.util.FlxDestroyUtil;
+import openfl.display.BlendMode;
+import openfl.display3D.Context3DWrapMode;
+import openfl.display3D.Context3DCompareMode;
+import openfl.geom.ColorTransform;
+import openfl.media.Sound;
+import openfl.utils.Assets;
+
+using StringTools;
+
+#if (flixel >= "5.3.0")
+import flixel.sound.FlxSound;
+#else
+import flixel.system.FlxSound;
+#end
+
+@:access(flxanimate.FlxAnimateFrames)
+@:allow(flxanimate.internal.Layer)
+class Frame implements IFlxDestroyable
+{
+	public var layer(default, null):Null<Layer>;
+	public var elements(default, null):Array<Element>;
+	public var index:Int;
+	public var duration:Int;
+	public var name:String;
+
+	public var sound:Null<FlxSound>;
+	public var soundSync:String; // "event", "play", "stop", "stream"
+
+	var _soundData:Null<Sound>;
+
+	public var blend:BlendMode;
+
+	public function new(?layer:Layer)
+	{
+		this.elements = [];
+		this.name = "";
+		this.layer = layer;
+		this.duration = 1;
+		this.index = 0;
+	}
+
+	/**
+	 * Adds an ``Element`` object to the elements list of the frame.
+	 * If the frame is masked it will require a redraw.
+	 *
+	 * @param element Element object to add to the frame. It won't be added if its already part of the list.
+	 */
+	public function add(element:Element):Void
+	{
+		if (elements.indexOf(element) != -1)
+			return;
+
+		element.parentFrame = this;
+		elements.push(element);
+		setDirty();
+	}
+
+	/**
+	 * Insert an ``Element`` object to an index of the elements list of the frame.
+	 * If the frame is masked it will require a redraw.
+	 *
+	 * @param index		Index where to add the element to.
+	 * @param element 	Element object to add to the frame. It won't be added if its already part of the list.
+	 */
+	public function insert(index:Int, element:Element)
+	{
+		if (elements.indexOf(element) != -1)
+			return;
+
+		element.parentFrame = this;
+		elements.insert(index, element);
+		setDirty();
+	}
+
+	/**
+	 * Clears up the memory from the previously baked frames and
+	 * sets the frame ready for a new rebake of masks/filters.
+	 */
+	public function setDirty()
+	{
+		if (_requireBake)
+		{
+			_dirty = true;
+		}
+
+		if (_bakedFrames != null)
+		{
+			_bakedFrames.dispose();
+			_bakedFrames = null;
+			_bakedIndices = null;
+		}
+
+		if (layer != null && layer.timeline != null)
+			layer.timeline.parent.setSymbolDirty(layer.timeline.name);
+	}
+
+	/**
+	 *	Packs and replaces the selected elements from the frame into a new symbol item and instance.
+	 *	NOTE: Doesn't include the new symbol item into the texture atlas library/dictionary.
+	 *
+	 * @param fromIndex Index where to start converting elements from.
+	 * @param toIndex 	Index where to stop converting elements from.
+	 * @param type 		Optional, type of symbol instance to create (``GRAPHIC``, ``MOVIECLIP``, ``BUTTON``).
+	 * @return 			An new symbol instance containing the selected elements.
+	 */
+	@:access(flxanimate.internal.Layer)
+	public function convertToSymbol(fromIndex:Int, toIndex:Int, ?type:ElementType = GRAPHIC):SymbolInstance
+	{
+		var elements = this.elements.splice(fromIndex, toIndex - fromIndex);
+
+				var timeline = new flxanimate.internal.Timeline(null, layer.timeline.parent, "tempSymbol");
+		var layer = new Layer(timeline);
+
+		var frame = new Frame(layer);
+		for (element in elements)
+			frame.add(element);
+
+		layer.frames.push(frame);
+		layer.frameIndices.push(0);
+
+		timeline.layers.push(layer);
+		timeline.frameCount = layer.frameCount;
+
+		var item = new SymbolItem(timeline);
+		var instance = item.createInstance(type);
+		insert(fromIndex, instance);
+
+		return instance;
+	}
+
+	/**
+	 * Applies a function to all the elements of the frame.
+	 *
+	 * @param callback The ``Element->Void`` function to call for all the existing elements.
+	 */
+	public function forEachElement(callback:Element->Void):Void
+	{
+		for (element in this.elements)
+			callback(element);
+	}
+
+	/**
+	 * Returns the bounds of the keyframe at a specific index.
+	 *
+	 * @param frameIndex			The frame index where to calculate the bounds from.
+	 * @param rect					Optional, the rectangle used to input the final calculated values.
+	 * @param matrix				Optional, the matrix to apply to the bounds calculation.
+	 * @param includeFilters		Optional, if to include filtered bounds in the calculation or use the unfilitered ones (true to Flash's bounds).
+	 * @return						A ``FlxRect`` with the complete frames's bounds at an index, empty if no elements were found.
+	 */
+	public function getBounds(frameIndex:Int, ?rect:FlxRect, ?matrix:FlxMatrix, ?includeFilters:Bool = true, ?useCachedBounds:Bool = false):FlxRect
+	{
+		rect ??= FlxRect.get();
+		rect.set();
+
+		// Returns empty bounds if theres no elements in the frame
+		if (elements.length <= 0)
+		{
+			(matrix != null) ? rect.set(matrix.tx, matrix.ty, 0, 0) : rect.set(0, 0, 0, 0);
+			return rect;
+		}
+
+		var tmpRect = FlxRect.get();
+
+		// Loop through the bounds of each element
+		rect = elements[0].getBounds(frameIndex, rect, matrix, includeFilters, useCachedBounds);
+		for (i in 1...elements.length)
+		{
+			tmpRect = elements[i].getBounds(frameIndex, tmpRect, matrix, includeFilters, useCachedBounds);
+			rect = Timeline.expandBounds(rect, tmpRect);
+		}
+
+		// Calculate masked bounds of the frame
+		if (this.layer.layerType == CLIPPED && this.layer.parentLayer != null)
+		{
+			tmpRect.set();
+			var maskerBounds = this.layer.parentLayer.getBounds(frameIndex + this.index, tmpRect, matrix, includeFilters, useCachedBounds);
+			Timeline.maskBounds(rect, maskerBounds);
+		}
+
+		tmpRect.put();
+		return rect;
+	}
+
+	public inline function iterator()
+	{
+		return elements.iterator();
+	}
+
+	public inline function keyValueIterator()
+	{
+		return elements.keyValueIterator();
+	}
+
+	@:allow(flxanimate.internal.Layer)
+	function _loadJson(frame:FrameJson, parent:FlxAnimateFrames):Void
+	{
+		this.index = frame.I;
+		this.duration = frame.DU;
+		this.name = frame.N ?? "";
+		this.blend = #if flash animate.internal.filters.Blend.fromInt(frame.B); #else frame.B; #end
+
+		var e = frame.E;
+		if (e != null)
+		{
+			for (element in e)
+			{
+				var si = element.SI;
+				if (si != null)
+				{
+					this.elements.push(new SymbolInstance(si, parent, this));
+				}
+				else
+				{
+					var asi = element.ASI;
+					if (asi != null)
+					{
+						this.elements.push(new AtlasInstance(asi, parent, this));
+					}
+				}
+			}
+		}
+
+		#if FLX_SOUND_SYSTEM
+		var snd = frame.SND;
+		if (snd != null)
+		{
+			soundSync = snd.SNC;
+
+			final soundPath:String = parent.path + '/LIBRARY/' + snd.N;
+			if (FlxAnimateAssets.exists(soundPath, SOUND))
+			{
+				#if (cpp || hl) // Default sound loading has issues with WAV files on native for some reason
+				if (soundPath.endsWith(".wav"))
+				{
+					var bytes = FlxAnimateAssets.getBytes(soundPath);
+					var buffer = lime.media.AudioBuffer.fromBytes(bytes);
+					_soundData = Sound.fromAudioBuffer(buffer);
+				}
+				else
+				#end
+				{
+					_soundData = Assets.getSound(soundPath);
+				}
+
+				#if (flixel >= "6.2.0")
+				sound = FlxG.sound.create(_soundData).setup();
+				#else
+				sound = FlxG.sound.load(_soundData);
+				#end
+			}
+		}
+		#end
+	}
+
+	@:allow(flxanimate.internal.Layer)
+	var _dirty:Bool = false;
+
+	@:allow(flxanimate.internal.Layer)
+	var _requireBake:Bool = false;
+
+	var _bakedFrames:BakedFramesVector;
+	var _bakedIndices:Array<Int>;
+
+	function _bakeFrame(frameIndex:Int):Void
+	{
+		if (layer.parentLayer == null)
+		{
+			_dirty = false;
+			return;
+		}
+
+		// Prepare vector to store masks
+		if (_bakedFrames == null)
+			_bakedFrames = new BakedFramesVector(duration);
+
+		// Prepare indices vector
+		// This is used as a way to save on the necessary bitmaps to render a mask
+		if (_bakedIndices == null)
+		{
+			var isSimpleRender:Bool = true;
+			for (element in elements)
+			{
+				if (element is AtlasInstance)
+					continue;
+
+				if (!element.toSymbolInstance().isSimpleSymbol())
+				{
+					isSimpleRender = false;
+					break;
+				}
+			}
+
+			_bakedIndices = isSimpleRender ? [for (i in 0...duration) 0] : [for (i in 0...duration) i];
+		}
+
+		frameIndex = _bakedIndices[frameIndex];
+		if (_bakedFrames[frameIndex] != null)
+			return;
+
+		// All frames have been baked
+		if (_dirty && _bakedFrames.isFull())
+			_dirty = false;
+	}
+
+	@:allow(flxanimate.internal.Timeline)
+	private function signalFrameChange(frameIndex:Int, animation:FlxAnimateController):Void
+	{
+		final isKeyFrame:Bool = (index == frameIndex);
+
+		if (isKeyFrame)
+		{
+			if (name.length > 0)
+				animation.onFrameLabel.dispatch(name);
+		}
+
+		#if FLX_SOUND_SYSTEM
+		if (sound != null)
+		{
+			// if (animation.curAnim != null && animation.curAnim.paused) {
+			// pause the sound too maybe?
+			// }
+
+			switch (soundSync)
+			{
+				case "event":
+					if (isKeyFrame)
+						FlxG.sound.play(_soundData);
+
+				case "stop":
+					sound.stop();
+				case "start":
+					if (isKeyFrame)
+						sound.play(true);
+				case "stream":
+					if (isKeyFrame)
+						sound.play(true);
+
+					var streamTime = (frameIndex - index) * (1 / animation.curAnim.frameRate) * 1000;
+					var streamDiff = Math.abs(streamTime - sound.time);
+					if (streamDiff >= 50)
+						sound.time = streamTime;
+			}
+		}
+		#end
+	}
+
+	@:allow(flxanimate.internal.elements.SymbolInstance)
+	@:allow(flxanimate.internal.elements.AtlasInstance)
+	private static var __isDirtyCall:Bool = false;
+
+	public function draw(camera:FlxCamera, currentFrame:Int, parentMatrix:FlxMatrix, ?transform:ColorTransform, ?blend:BlendMode, ?antialiasing:Bool,
+			?shader:FlxShader, ?wrapMode:Context3DWrapMode, ?depthCompareMode:Context3DCompareMode):Void
+	{
+		var blend = Blend.resolve(this.blend, blend);
+
+		if (_dirty)
+		{
+			if (layer != null)
+				_bakeFrame(currentFrame - this.index);
+		}
+
+		if (_bakedFrames != null)
+		{
+			var bakedFrame = _bakedFrames[_bakedIndices[currentFrame - this.index]];
+			if (bakedFrame != null)
+			{
+				if (bakedFrame.visible)
+					bakedFrame.draw(camera, currentFrame, this.index, parentMatrix, transform, blend, antialiasing, shader, wrapMode, depthCompareMode);
+				return;
+			}
+		}
+
+		_drawElements(camera, currentFrame, parentMatrix, transform, blend, antialiasing, shader, wrapMode, depthCompareMode);
+	}
+
+	inline function _drawElements(camera:FlxCamera, currentFrame:Int, parentMatrix:FlxMatrix, ?transform:ColorTransform, ?blend:BlendMode, ?antialiasing:Bool,
+			?shader:FlxShader, ?wrapMode:Context3DWrapMode, ?depthCompareMode:Context3DCompareMode)
+	{
+		for (element in elements)
+		{
+			if (element.visible)
+				element.draw(camera, currentFrame, this.index, parentMatrix, transform, blend, antialiasing, shader, wrapMode, depthCompareMode);
+		}
+	}
+
+	public function destroy():Void
+	{
+		elements = FlxDestroyUtil.destroyArray(elements);
+		sound = FlxDestroyUtil.destroy(sound);
+		_soundData = null;
+		layer = null;
+
+		if (_bakedFrames != null)
+		{
+			_bakedFrames.dispose();
+			_bakedFrames = null;
+		}
+	}
+
+	public function toString():String
+	{
+		return '{name: "$name", index: $index, duration: $duration}';
+	}
+}
