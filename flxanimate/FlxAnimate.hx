@@ -1,31 +1,35 @@
 package flxanimate;
 
-import flxanimate.FlxAnimateController.FlxAnimateAnimation;
-import flxanimate.FlxAnimateFrames.FlxAnimateSettings;
-import flxanimate.internal.Frame;
-import flxanimate.internal.Timeline;
-import flixel.FlxCamera;
-import flixel.FlxG;
-import flixel.FlxSprite;
-import flixel.graphics.frames.FlxFrame;
-import flixel.graphics.frames.FlxFramesCollection;
-import flixel.math.FlxAngle;
-import flixel.math.FlxMatrix;
-import flixel.math.FlxPoint;
-import flixel.math.FlxRect;
-import flixel.system.FlxAssets.FlxGraphicAsset;
-import flixel.util.FlxDestroyUtil;
-import haxe.io.Path;
+import flixel.util.FlxColor;
+import flixel.graphics.FlxGraphic;
+import openfl.geom.Rectangle;
 import openfl.display.BitmapData;
-import openfl.geom.Matrix;
-
-using flixel.util.FlxColorTransformUtil;
-
-#if FLX_DEBUG
-import flixel.FlxBasic;
+import flixel.util.FlxDestroyUtil;
+import flixel.math.FlxRect;
+import flixel.graphics.frames.FlxFrame;
+import flixel.math.FlxPoint;
+import flixel.FlxCamera;
+import flxanimate.animate.*;
+import flxanimate.zip.Zip;
+import openfl.Assets;
+import haxe.io.BytesInput;
+#if (flixel >= "5.3.0")
+import flixel.sound.FlxSound;
+#else
+import flixel.system.FlxSound;
 #end
+import flixel.FlxG;
+import flxanimate.data.AnimationData;
+import flixel.FlxSprite;
+import flxanimate.animate.FlxAnim;
+import flxanimate.frames.FlxAnimateFrames;
+import flixel.math.FlxMatrix;
+import openfl.geom.ColorTransform;
+import flixel.math.FlxMath;
+import flixel.FlxBasic;
 
 typedef Settings = {
+	?ButtonSettings:Map<String, flxanimate.animate.FlxAnim.ButtonSettings>,
 	?FrameRate:Float,
 	?Reversed:Bool,
 	?OnComplete:Void->Void,
@@ -35,395 +39,374 @@ typedef Settings = {
 	?Offset:FlxPoint,
 }
 
-/**
- * Fuck you, Adobe.
- */
 class FlxAnimate extends FlxSprite
 {
-	/**
-	 * Whether to draw the hitboxes of limbs in a Texture Atlas animation.
-	 */
-	public static var drawDebugLimbs:Bool = false;
+	public var anim(default, null):FlxAnim;
 
-	/**
-	 * Change the skew of your sprite's graphic.
-	 */
-	public var skew(default, null):FlxPoint;
-
-	/**
-	 * The matrix to use for rendering if `matrixExposed` is true.
-	 */
-	public var transformMatrix(default, null):FlxMatrix;
-
-	/**
-	 * Whether to draw the matrix exposed with `transformMatrix`.
-	 */
-	public var matrixExposed:Bool = false;
-
-	/**
-	 * Class that handles adding and playing animations on this sprite.
-	 * Can be interchanged or act as a replacement of ``animation``.
-	 * Only exists as a way to access missing add animation functions for Texture Atlas.
-	 */
-	public var anim(default, set):FlxAnimateController = null;
-
-	/**
-	 * Class that contains all the animation data for a Texture Atlas.
-	 * Can be used to get symbol items, timelines, etc.
-	 */
-	public var library(default, null):FlxAnimateFrames;
-
-	/**
-	 * Whether the sprite is currently handling a Texture Atlas animation or not.
-	 */
-	public var isAnimate(default, null):Bool = false;
-
-	/**
-	 * Current ``Timeline`` object being rendered from a Texture Atlas animation.
-	 */
-	public var timeline(default, null):Timeline;
-
-	/**
-	 * Whether to apply the stage matrix of the Texture Atlas.
-	 * It also makes the sprite render with the bounds from Animate.
-	 * 
-	 * Take note that these bounds may not be accurate to flixel positions.
-	 */
-	public var applyStageMatrix(default, set):Bool = false;
-
-	/**
-	 * Wether to apply the stage matrix of the Texture Atlas before or after FlxSprite calculations.
-	 * Changes the behaviour of a sprite in relation to the position, scale and rotation of the matrix.
-	 * 
-	 * When set to ``false`` the stage matrix will apply before other FlxSprite matrix calculations,
-	 * as if the symbol was contained inside of the sprite.
-	 * 
-	 * When set to ``true`` the stage matrix will apply after FlxSprite matrix calculations,
-	 * as if the sprite was contained inside of the symbol.
-	 */
-	public var postStageMatrixApply:Bool = false;
-
+	// #if FLX_SOUND_SYSTEM
+	// public var audio:FlxSound;
+	// #end
+	
+	// public var rectangle:FlxRect;
+	
 	public var showPivot(default, set):Bool = false;
-	function set_showPivot(v:Bool) { return showPivot = v; }
 
+	var _pivot:FlxFrame;
 	/**
-	 * Creates a `FlxAnimate` at a specified position with a specified one-frame graphic or Texture Atlas path.
-	 * If none is provided, a 16x16 image of the HaxeFlixel logo is used.
+	 * # Description
+	 * `FlxAnimate` is a texture atlas parser from the drawing software *Adobe Animate* (once being *Adobe Flash*).
+	 * It tries to replicate how Adobe Animate works on Haxe so it would be considered (as *MrCheemsAndFriends* likes to call it,) a "*Flash--*", in other words, a replica of Animate's work
+	 * on the side of drawing, making symbols, etc.
+	 * ## WARNINGS
+	 * - This does **NOT** convert the frames into a spritesheet
+	 * - Since this is some sort of beta, expect that there could be some inconveniences (bugs, crashes, etc).
 	 *
-	 * @param   x               The initial X position of the sprite.
-	 * @param   y               The initial Y position of the sprite.
-	 * @param   simpleGraphic   (OPTIONAL) The graphic or Texture Atlas you want to display.
-	 * @param	settings		(OPTIONAL) The settings used to load the Texture Atlas from ``simpleGraphic``.
-	 *
+	 * @param X 		The initial X position of the sprite.
+	 * @param Y 		The initial Y position of the sprite.
+	 * @param Path      The path to the texture atlas, **NOT** the path of the any of the files inside the texture atlas (`Animation.json`, `spritemap.json`, etc).
+	 * @param Settings  Optional settings for the animation (antialiasing, framerate, reversed, etc.).
 	 */
-	public function new(?x:Float = 0, ?y:Float = 0, ?simpleGraphic:FlxGraphicAsset, ?settings:Dynamic)
+	public function new(X:Float = 0, Y:Float = 0, ?Path:String, ?Settings:Settings)
 	{
-		var loadedAnimateAtlas:Bool = false;
-		if (simpleGraphic != null && simpleGraphic is String)
+		super(X, Y);
+		anim = new FlxAnim(this);
+		if (Path != null)
+			loadAtlas(Path);
+		if (Settings != null)
+			setTheSettings(Settings);
+	}
+
+	function set_showPivot(v:Bool) {
+		if(v && _pivot == null) {
+			@:privateAccess
+			_pivot = new FlxFrame(FlxGraphic.fromBitmapData(Assets.getBitmapData("flxanimate/images/pivot.png")));
+			_pivot.frame = new FlxRect(0, 0, _pivot.parent.width, _pivot.parent.height);
+			_pivot.name = "pivot";
+		}
+		return showPivot = v;
+	}
+
+	public function loadAtlas(Path:String)
+	{
+		if (!Assets.exists('$Path/Animation.json') && haxe.io.Path.extension(Path) != "zip")
 		{
-			if (Path.extension(simpleGraphic).length == 0)
-				loadedAnimateAtlas = true;
+			FlxG.log.error('Animation file not found in specified path: "$path", have you written the correct path?');
+			return;
+		}
+		anim._loadAtlas(atlasSetting(Path));
+		frames = FlxAnimateFrames.fromTextureAtlas(Path);
+	}
+	/**
+	 * the function `draw()` renders the symbol that `anim` has currently plus a pivot that you can toggle on or off.
+	 */
+	public override function draw():Void
+	{
+		if(alpha <= 0) return;
+
+		parseElement(anim.curInstance, anim.curFrame, _matrix, colorTransform, true);
+		if (showPivot)
+			drawLimb(_pivot, new FlxMatrix(1,0,0,1, origin.x, origin.y));
+	}
+	/**
+	 * This basically renders an element of any kind, both limbs and symbols.
+	 * It should be considered as the main function that makes rendering a symbol possible.
+	 */
+	function parseElement(instance:FlxElement, curFrame:Int, m:FlxMatrix, colorFilter:ColorTransform, mainSymbol:Bool = false)
+	{
+		var colorEffect = new ColorTransform();
+		var matrix = new FlxMatrix();
+
+		if (instance.symbol != null) colorEffect.concat(instance.symbol._colorEffect);
+		matrix.concat(instance.matrix);
+
+		colorEffect.concat(colorFilter);
+		matrix.concat(m);
+
+
+		if (instance.bitmap != null)
+		{	
+			drawLimb(frames.getByName(instance.bitmap), matrix, colorEffect);
+			return;
+		}
+		
+		var symbol = anim.symbolDictionary.get(instance.symbol.name);
+		var firstFrame:Int = instance.symbol.firstFrame + curFrame;
+		switch (instance.symbol.type)
+		{
+			case Button: firstFrame = setButtonFrames(firstFrame);
+			default:
 		}
 
-		super(x, y, loadedAnimateAtlas ? null : simpleGraphic);
-
-		if (loadedAnimateAtlas)
-			frames = FlxAnimateFrames.fromAnimate(simpleGraphic, null, null, null, false, null);
-
-		if (settings != null)
+		firstFrame = switch (instance.symbol.loop)
 		{
-			var stdSettings:Settings = cast settings;
-			if (stdSettings.Antialiasing != null) antialiasing = stdSettings.Antialiasing;
-			if (stdSettings.FrameRate != null) {
-				// framerate setter doesn't exist on FlxAnimateController, store for later use
+			case Loop: firstFrame % symbol.length;
+			case PlayOnce: cast FlxMath.bound(firstFrame, 0, symbol.length - 1);
+			default: firstFrame;
+		}
+		
+		var layers = symbol.timeline.getList();
+		for (i in 0...layers.length)
+		{
+			var layer = layers[layers.length - 1 - i];
+			
+			if (!layer.visible && mainSymbol) continue;
+			var frame = layer.get(firstFrame);
+			
+			if (frame == null) continue;
+
+			if (frame.callbacks != null)
+			{
+				frame.fireCallbacks();
 			}
-			if (stdSettings.ShowPivot != null) showPivot = stdSettings.ShowPivot;
-			if (stdSettings.ScrollFactor != null) scrollFactor = stdSettings.ScrollFactor;
-			if (stdSettings.Offset != null) offset = stdSettings.Offset;
+			
+			for (element in frame.getList())
+			{
+				var firstframe = 0;
+				if (element.symbol != null && element.symbol.loop != SingleFrame)
+				{
+					firstframe = firstFrame - frame.index;
+				}
+				var coloreffect = new ColorTransform();
+				coloreffect.concat(frame._colorEffect);
+				coloreffect.concat(colorEffect);
+				parseElement(element, firstframe, matrix, coloreffect);
+			}
 		}
 	}
 
-	override function initVars()
+	var pressed:Bool = false;
+	function setButtonFrames(frame:Int)
 	{
-		super.initVars();
-		anim = new FlxAnimateController(this);
-		skew = new FlxPoint();
-		transformMatrix = new FlxMatrix();
-		animation = anim;
-	}
-
-	override function set_frames(frames:FlxFramesCollection):FlxFramesCollection
-	{
-		isAnimate = (frames != null) && (frames is FlxAnimateFrames);
-
-		var resultFrames = super.set_frames(frames);
-
-		if (isAnimate)
+		var badPress:Bool = false;
+		var goodPress:Bool = false;
+		#if FLX_MOUSE
+		if (FlxG.mouse.pressed && FlxG.mouse.overlaps(this))
+			goodPress = true;
+		if (FlxG.mouse.pressed && !FlxG.mouse.overlaps(this) && !goodPress)
 		{
-			library = cast frames;
-			timeline = library.timeline;
-			final curApplyStageMatrix:Bool = this.applyStageMatrix;
-			set_applyStageMatrix(curApplyStageMatrix); // Update timeline bounds
-			resetHelpers();
+			badPress = true;
+		}
+		if (!FlxG.mouse.pressed)
+		{
+			badPress = false;
+			goodPress = false;
+		}
+		if (FlxG.mouse.overlaps(this) && !badPress)
+		{
+			@:privateAccess
+			var event = anim.buttonMap.get(anim.curSymbol.name);
+			if (FlxG.mouse.justPressed && !pressed)
+			{
+				if (event != null)
+					new ButtonEvent((event.Callbacks != null) ? event.Callbacks.OnClick : null #if FLX_SOUND_SYSTEM, event.Sound #end).fire();
+				pressed = true;
+			}
+			frame = (FlxG.mouse.pressed) ? 2 : 1;
+
+			if (FlxG.mouse.justReleased && pressed)
+			{
+				if (event != null)
+					new ButtonEvent((event.Callbacks != null) ? event.Callbacks.OnRelease : null #if FLX_SOUND_SYSTEM, event.Sound #end).fire();
+				pressed = false;
+			}
 		}
 		else
 		{
-			library = null;
-			timeline = null;
+			frame = 0;
 		}
-
-		return resultFrames;
+		#else
+		FlxG.log.error("Button stuff isn't available for mobile!");
+		#end
+		return frame;
 	}
 
-	override function draw():Void
+	static var rMatrix = new FlxMatrix();
+
+	function drawLimb(limb:FlxFrame, _matrix:FlxMatrix, ?colorTransform:ColorTransform)
 	{
-		if (!isAnimate)
-		{
-			super.draw();
-			return;
-		}
-
-		if (alpha <= 0.0 || Math.abs(scale.x) <= 0.0 || Math.abs(scale.y) <= 0.0)
+		if (alpha == 0 || colorTransform != null && (colorTransform.alphaMultiplier == 0 || colorTransform.alphaOffset == -255) || limb == null || limb.type == EMPTY)
 			return;
 
-		for (camera in #if (flixel >= "5.7.0") this.getCamerasLegacy() #else this.cameras #end)
+		for (camera in cameras)
 		{
-			if (!camera.visible || !camera.exists || !isOnScreen(camera))
-				continue;
+			rMatrix.identity();
+			rMatrix.concat(_matrix);
+			if (!camera.visible || !camera.exists || !limbOnScreen(limb, _matrix, camera))
+				return;
 
-			drawAnimate(camera);
+			getScreenPosition(_point, camera).subtractPoint(offset);
+			rMatrix.translate(-origin.x, -origin.y);
+			if (limb.name != "pivot")
+				rMatrix.scale(scale.x, scale.y);
+			else
+				rMatrix.a = rMatrix.d = 0.7 / camera.zoom;
 
+			_point.addPoint(origin);
+			if (isPixelPerfectRender(camera))
+			{
+				_point.floor();
+			}
+
+			rMatrix.translate(_point.x, _point.y);
+			camera.drawPixels(limb, null, rMatrix, colorTransform, blend, antialiasing, this.shader);
 			#if FLX_DEBUG
 			FlxBasic.visibleCount++;
 			#end
 		}
-
-		#if FLX_DEBUG
-		if (FlxG.debugger.drawDebug)
-			drawDebug();
-		#end
+		// doesnt work, needs to be remade
+		//#if FLX_DEBUG 
+		//if (FlxG.debugger.drawDebug)
+		//	drawDebug();
+		//#end
 	}
 
-	function drawAnimate(camera:FlxCamera):Void
+	function limbOnScreen(limb:FlxFrame, m:FlxMatrix, ?Camera:FlxCamera)
 	{
-		final matrix = _matrix;
-		matrix.identity();
-
-		@:privateAccess
-		var bounds = timeline._bounds;
-		matrix.translate(-bounds.x, -bounds.y);
-
-		prepareAnimateMatrix(matrix, camera, bounds);
-
-		timeline.currentFrame = animation.frameIndex;
-
-		timeline.draw(camera, matrix, colorTransform, blend, antialiasing);
-	}
-
-	function prepareAnimateMatrix(matrix:FlxMatrix, camera:FlxCamera, bounds:FlxRect):Void
-	{
-		if (checkFlipX())
-		{
-			matrix.scale(-1, 1);
-			matrix.translate(bounds.width, 0);
+		if (FlxG.state is toolbox.CharacterCreator){
+			return true;
 		}
+		if (Camera == null)
+			Camera = FlxG.camera;
 
-		if (checkFlipY())
-		{
-			matrix.scale(1, -1);
-			matrix.translate(0, bounds.height);
-		}
-
-		prepareDrawMatrix(matrix, camera);
-	}
-
-	// I dont think theres a way to override the matrix without needing to do this lol
-	#if (flixel >= "6.1.0")
-	override function drawFrameComplex(frame:FlxFrame, camera:FlxCamera):Void
-	#else
-	override function drawComplex(camera:FlxCamera):Void
-	#end
-	{
-		#if (flixel < "6.1.0") final frame = this._frame; #end
-		final matrix = this._matrix;
-
-		frame.prepareMatrix(matrix, FlxFrameAngle.ANGLE_0, checkFlipX(), checkFlipY());
-		prepareDrawMatrix(matrix, camera);
-
-		camera.drawPixels(frame, framePixels, matrix, colorTransform, blend, antialiasing, shader);
-	}
-
-	function prepareDrawMatrix(matrix:FlxMatrix, camera:FlxCamera):Void
-	{
-		final doStageMatrix:Bool = (isAnimate && applyStageMatrix);
-
-		if (doStageMatrix)
-		{
-			if (postStageMatrixApply)
-			{
-				matrix.translate(timeline._bounds.x, timeline._bounds.y);
-			}
-			else
-			{
-				matrix.concat(library.matrix);
-				matrix.translate(timeline._bounds.x * library.matrix.a, timeline._bounds.y * library.matrix.d);
-			}
-		}
-
-		matrix.translate(-origin.x, -origin.y);
+		var minX:Float = (x + m.tx - offset.x - scrollFactor.x * Camera.scroll.x);
+		var minY:Float = (y + m.ty - offset.y - scrollFactor.y * Camera.scroll.y);
 		
-		if (frameOffsetAngle != null && frameOffsetAngle != angle)
+		var radiusX:Float =  limb.frame.width * Math.max(1, m.a);
+		var radiusY:Float = limb.frame.height * Math.max(1, m.d);
+		var radius:Float = Math.max(radiusX, radiusY);
+		radius *= FlxMath.SQUARE_ROOT_OF_TWO;
+		minY -= radius;
+		minX -= radius;
+		radius *= 2;
+
+		_point.set(minX, minY);
+
+		return Camera.containsPoint(_point, radius, radius);
+	}
+
+	// function checkSize(limb:FlxFrame, m:FlxMatrix)
+	// {
+	// 	// var rect = new Rectangle(x,y,limb.frame.width,limb.frame.height);
+	// 	// @:privateAccess
+	// 	// rect.__transform(rect, m);
+	// 	return {width: rect.width, height: rect.height};
+	// }
+	var oldMatrix:FlxMatrix;
+	override function set_flipX(Value:Bool)
+	{
+		if (oldMatrix == null)
 		{
-			var angleOff = (frameOffsetAngle - angle) * FlxAngle.TO_RAD;
-			var cos = Math.cos(angleOff), sin = Math.sin(angleOff);
-			// cos doesnt need to be negated
-			matrix.rotateWithTrig(cos, -sin);
-			matrix.translate(-frameOffset.x, -frameOffset.y);
-			matrix.rotateWithTrig(cos, sin);
+			oldMatrix = new FlxMatrix();
+			oldMatrix.concat(_matrix);
+		}
+		if (Value)
+		{
+			_matrix.a = -oldMatrix.a;
+			_matrix.c = -oldMatrix.c;
 		}
 		else
-			matrix.translate(-frameOffset.x, -frameOffset.y);
-
-		matrix.scale(scale.x, scale.y);
-
-		if (matrixExposed) matrix.concat(transformMatrix);
-		else {
-			//if (bakedRotationAngle <= 0) {
-				if (angle != 0)
-				{
-					updateTrig();
-					matrix.rotateWithTrig(_cosAngle, _sinAngle);
-				}
-			//}
-			if (skew.x != 0 || skew.y != 0)
-			{
-				updateSkew();
-				matrix.concat(_skewMatrix);
-			}
-		}
-
-		if (doStageMatrix && postStageMatrixApply)
 		{
-			matrix.concat(library.matrix);
+			_matrix.a = oldMatrix.a;
+			_matrix.c = oldMatrix.c;
 		}
-
-		getScreenPosition(_point, camera).subtractPoint(offset).addPoint(origin);
-		matrix.translate(_point.x, _point.y);
-
-		if (isPixelPerfectRender(camera))
-			preparePixelPerfectMatrix(matrix);
-
-		doAdditionalMatrixStuff(matrix, camera);
+		return Value;
 	}
-
-	function preparePixelPerfectMatrix(matrix:FlxMatrix):Void
+	override function set_flipY(Value:Bool)
 	{
-		matrix.tx = Math.floor(matrix.tx);
-		matrix.ty = Math.floor(matrix.ty);
-	}
-
-	function doAdditionalMatrixStuff(matrix:FlxMatrix, camera:FlxCamera):Void
-	{
-	}
-
-	// semi stolen from FlxSkewedSprite
-	static var _skewMatrix:FlxMatrix = new FlxMatrix();
-
-	private inline function updateSkew():Void
-	{
-		_skewMatrix.setTo(1, Math.tan(skew.y * FlxAngle.TO_RAD), Math.tan(skew.x * FlxAngle.TO_RAD), 1, 0, 0);
-	}
-
-	private inline function set_applyStageMatrix(v:Bool):Bool
-	{
-		this.applyStageMatrix = v;
-
-		// Like resetFrame() but for animate
-		if (this.isAnimate)
-			anim.updateTimelineBounds();
-
-		return v;
-	}
-
-	#if (flixel >= "5.4.0")
-	override function get_numFrames():Int
-	{
-		if (!isAnimate)
-			return super.get_numFrames();
-
-		@:privateAccess
+		if (oldMatrix == null)
 		{
-			if (animation._curAnim != null)
-				return cast(animation._curAnim, FlxAnimateAnimation).timeline.frameCount;
+			oldMatrix = new FlxMatrix();
+			oldMatrix.concat(_matrix);
 		}
-
-		return 0;
-	}
-	#end
-
-	private function set_anim(newController:FlxAnimateController):FlxAnimateController
-	{
-		anim = newController;
-		animation = anim;
-		return newController;
-	}
-
-	override function updateFramePixels():BitmapData
-	{
-		if (!isAnimate)
-			return super.updateFramePixels();
-
-		if (timeline == null || !dirty)
-			return framePixels;
-
-		dirty = false;
-		return framePixels;
-	}
-
-	#if (flixel >= "5.0.0")
-	override function getScreenBounds(?rect:FlxRect, ?camera:FlxCamera):FlxRect
-	{
-		if (rect == null)
-			rect = FlxRect.get();
-
-		if (camera == null)
-			camera = #if (flixel >= "6.0.0") getDefaultCamera() #else FlxG.camera #end;
-
-		rect.set(0.0, 0.0, frameWidth, frameHeight);
-
-		final matrix = this._matrix;
-		matrix.identity();
-
-		isAnimate ? prepareAnimateMatrix(matrix, camera, timeline._bounds) : prepareDrawMatrix(matrix, camera);
-
-		Timeline.applyMatrixToRect(rect, matrix);
-
-		return rect;
-	}
-	#end
-
-	function getAnimateOrigin(?result:FlxPoint):FlxPoint
-	{
-		result ??= FlxPoint.get();
-		result.set();
-
-		if (isAnimate && applyStageMatrix)
+		if (Value)
 		{
-			var matrix = library.matrix;
-			result.add(matrix.tx, matrix.ty);
-			result.add(timeline._bounds.x * matrix.a, timeline._bounds.y * matrix.d);
+			_matrix.b = -oldMatrix.b;
+			_matrix.d = -oldMatrix.d;
 		}
-
-		return result;
+		else
+		{
+			_matrix.b = oldMatrix.b;
+			_matrix.d = oldMatrix.d;
+		}
+		return Value;
 	}
 
-	override function destroy():Void
-	{
+	override function destroy()      
+	{                                                                
+		if (anim != null)
+			anim.destroy();
+		anim = null;
+		// #if FLX_SOUND_SYSTEM
+		// if (audio != null)
+		// 	audio.destroy();
+		// #end
 		super.destroy();
-		anim = FlxDestroyUtil.destroy(anim);
-		library = null;
-		timeline = null;
-		skew = FlxDestroyUtil.put(skew);
-		transformMatrix = null;
+	}
+
+	public override function updateAnimation(elapsed:Float) 
+	{
+		anim.update(elapsed);
+	}
+
+	public function setButtonPack(button:String, callbacks:ClickStuff #if FLX_SOUND_SYSTEM , sound:FlxSound #end):Void
+	{
+		@:privateAccess
+		anim.buttonMap.set(button, {Callbacks: callbacks, #if FLX_SOUND_SYSTEM Sound:  sound #end});
+	}
+
+	public function setTheSettings(?Settings:Settings):Void
+	{
+		@:privateAccess
+		if (true)
+		{
+			antialiasing = Settings.Antialiasing;
+			if (Settings.ButtonSettings != null)
+			{
+				anim.buttonMap = Settings.ButtonSettings;
+				if (anim.symbolType != Button)
+					anim.symbolType = Button;
+			}
+			if (Settings.Reversed != null)
+				anim.reversed = Settings.Reversed;
+			if (Settings.FrameRate != null)
+				anim.framerate = (Settings.FrameRate > 0) ? anim.metadata.frameRate : Settings.FrameRate;
+			if (Settings.OnComplete != null)
+				anim.onComplete = Settings.OnComplete;
+			if (Settings.ShowPivot != null)
+				showPivot = Settings.ShowPivot;
+			if (Settings.Antialiasing != null)
+				antialiasing = Settings.Antialiasing;
+			if (Settings.ScrollFactor != null)
+				scrollFactor = Settings.ScrollFactor;
+			if (Settings.Offset != null)
+				offset = Settings.Offset;
+		}
+	}
+
+	function atlasSetting(Path:String):AnimAtlas
+	{
+		var jsontxt:AnimAtlas = null;
+		if (haxe.io.Path.extension(Path) == "zip")
+		{
+			var thing = Zip.readZip(Assets.getBytes(Path));
+			
+			for (list in Zip.unzip(thing))
+			{
+				if (list.fileName.indexOf("Animation.json") != -1)
+				{
+					jsontxt = haxe.Json.parse(list.data.toString());
+					thing.remove(list);
+					continue;
+				}
+			}
+			@:privateAccess
+			FlxAnimateFrames.zip = thing;
+		}
+		else
+		{
+			jsontxt = haxe.Json.parse(openfl.Assets.getText('$Path/Animation.json'));
+		}
+
+		return jsontxt;
 	}
 }
